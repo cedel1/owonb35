@@ -1,5 +1,5 @@
 LOCATION=/usr/local
-CFLAGS=-Wall -O2 -I/usr/include/glib-2.0 -I/usr/lib/x86_64-linux-gnu/glib-2.0/include
+CFLAGS=-Wall -O2 `pkg-config --libs --cflags glib-2.0` `pkg-config --libs gattlib`
 LIBS=-lgattlib -lglib-2.0 -lm
 
 OBJ=owonb35
