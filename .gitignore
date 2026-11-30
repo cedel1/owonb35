@@ -58,3 +58,4 @@ dkms.conf
 /.idea/misc.xml
 /owonb35
 /.idea/vcs.xml
+/test/test_measurements

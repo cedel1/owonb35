@@ -19,3 +19,12 @@ install: ${OBJ}
 
 clean:
 	rm -f *.o *core ${OBJ}
+	rm -f test/test_measurements
+
+.PHONY: test
+test: owonb35 test/test_measurements
+	./test/test_measurements
+	sh test/test_cli.sh ./owonb35
+
+test/test_measurements: test/test_measurements.c owonb35.c
+	${CC} ${CFLAGS} $(COMPONENTS) -UNDEBUG test/test_measurements.c -o test/test_measurements ${LIBS}
