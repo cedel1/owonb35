@@ -52,8 +52,8 @@ uuid_t g_command_uuid = CREATE_UUID16(0xfff1);
 uuid_t g_control_uuid = CREATE_UUID16(0xfff3);
 const uuid_t g_measurement_uuid = CREATE_UUID16(0xfff4);
 
-gattlib_connection_t* connection;
-gattlib_adapter_t* adapter = NULL;
+gattlib_connection_t *connection;
+gattlib_adapter_t *adapter = NULL;
 static GMutex connection_mutex;
 static GCond connection_cond;
 static gboolean connection_completed = FALSE;
@@ -68,7 +68,7 @@ const char BDM[] = "BDM";
 
 // Offline recording
 #define DATE_CMD    "*DATe"
-#define RECORD_CMD  "*RECOrd,"
+#define RECORD_CMD "*RECOrd,"
 #define READLEN_CMD "*READlen?"
 #define READ_CMD    "*READ1?"
 
@@ -100,9 +100,10 @@ struct termios orig_termios;
 
 
 // Output options
-enum {space, csv, json} format = space;
+enum { space, csv, json } format = space;
 
-enum {none, elapsed_sec, actual_sec, elapsed_milli, actual_milli, date} timestamp = none;
+enum { none, elapsed_sec, actual_sec, elapsed_milli, actual_milli, date } timestamp = none;
+
 int units = 0;
 
 _Bool show_units = TRUE;
@@ -136,32 +137,32 @@ void print_timestamp() {
         case elapsed_sec:
             if (start_time == 0) {
                 printf("0.0");
-                start_time = now.tv_sec*1000 + now.tv_usec/1000;
+                start_time = now.tv_sec * 1000 + now.tv_usec / 1000;
             } else {
-                printf("%.1f", (float)((now.tv_sec*1000 + now.tv_usec/1000) - start_time)/1000);
+                printf("%.1f", (float)((now.tv_sec * 1000 + now.tv_usec / 1000) - start_time) / 1000);
             }
             break;
 
         case actual_sec:
-            printf("%ld.%ld", now.tv_sec, now.tv_usec/100000);
+            printf("%ld.%ld", now.tv_sec, now.tv_usec / 100000);
             break;
 
         case elapsed_milli:
             if (start_time == 0) {
                 printf("0");
-                start_time = now.tv_sec*1000 + now.tv_usec/1000;
+                start_time = now.tv_sec * 1000 + now.tv_usec / 1000;
             } else {
-                printf("%ld", ((now.tv_sec*1000 + now.tv_usec/1000) - start_time));
+                printf("%ld", ((now.tv_sec * 1000 + now.tv_usec / 1000) - start_time));
             }
             break;
 
         case actual_milli:
-            printf("%ld", now.tv_sec*1000 + now.tv_usec/1000);
+            printf("%ld", now.tv_sec * 1000 + now.tv_usec / 1000);
             break;
 
         case date:
-            strftime(date_now,30, "%F %H:%M:%S", localtime(&now.tv_sec));
-            printf("%s.%ld", date_now, now.tv_usec/100000);
+            strftime(date_now, 30, "%F %H:%M:%S", localtime(&now.tv_sec));
+            printf("%s.%ld", date_now, now.tv_usec / 100000);
             break;
 
     }
@@ -178,9 +179,9 @@ void print_measurement(float measurement, int decimal, int scale) {
 
         if (units && (units != scale)) {
 
-            measurement = measurement * pow(10.0, (scale-units)*3);
+            measurement = measurement * pow(10.0, (scale - units) * 3);
 
-            decimal = decimal - (scale-units)*3;
+            decimal = decimal - (scale - units) * 3;
 
         }
 
@@ -286,7 +287,7 @@ void print_type(uint16_t type) {
 }
 
 // Outputs the measurement
-void display_reading(uint16_t* reading) {
+void display_reading(uint16_t *reading) {
 
     int function, scale, decimal;
 
@@ -304,7 +305,6 @@ void display_reading(uint16_t* reading) {
         measurement = -1 * (float)(reading[2] & 0x7fff) / pow(10.0, decimal);
     }
 
-
     // Check for low battery condition
     if (reading[1] & 0x08) {
         if (!low_battery) {
@@ -317,22 +317,21 @@ void display_reading(uint16_t* reading) {
         low_battery = FALSE;
     }
 
-
     switch (format) {
         case space:
         case csv:
 
             if (timestamp) {
                 print_timestamp();
-                printf("%c", (format?',':' '));
+                printf("%c", (format ? ',' : ' '));
             }
 
             print_measurement(measurement, decimal, scale);
 
             if (show_units) {
-                printf("%c", (format?',':' '));
+                printf("%c", (format ? ',' : ' '));
                 print_units(scale, function);
-                printf("%c", (format?',':' '));
+                printf("%c", (format ? ',' : ' '));
                 print_type(reading[1]);
             }
             printf("\n");
@@ -373,7 +372,7 @@ void display_reading(uint16_t* reading) {
 
 
 // Handler for BLE notification events
-void notification_handler(const uuid_t* uuid, const uint8_t* data, size_t data_length, void* user_data) {
+void notification_handler(const uuid_t *uuid, const uint8_t *data, size_t data_length, void *user_data) {
 
     uint16_t reading[3];
     int index;
@@ -386,7 +385,7 @@ void notification_handler(const uuid_t* uuid, const uint8_t* data, size_t data_l
 
         if (!offline_function && (data_length < 20)) return;
 
-        if (!offline_function && (data[0] == 0xff)) return;  // skip lead-in
+        if (!offline_function && (data[0] == 0xff)) return; // skip lead-in
 
         index = 0;
 
@@ -406,10 +405,10 @@ void notification_handler(const uuid_t* uuid, const uint8_t* data, size_t data_l
             offline_time = mktime(&brokentime);
 
             // Extract measurement interval
-            offline_interval = *((uint32_t *)(data+8));
+            offline_interval = *((uint32_t *)(data + 8));
 
             // Extract measurement function and units
-            offline_function = *((uint16_t *)(data+16));
+            offline_function = *((uint16_t *)(data + 16));
 
             index = 18;
 
@@ -418,14 +417,14 @@ void notification_handler(const uuid_t* uuid, const uint8_t* data, size_t data_l
         reading[0] = offline_function;
         reading[1] = 0;
 
-        for(;index < 20; index+=2) {
+        for (; index < 20; index += 2) {
 
-            if (*((uint16_t *)(data+index)) == 0xffff) {
+            if (*((uint16_t *)(data + index)) == 0xffff) {
                 g_main_loop_quit(loop);
                 return;
             }
 
-            reading[2] = *((uint16_t *)(data+index));
+            reading[2] = *((uint16_t *)(data + index));
 
             display_reading(reading);
 
@@ -436,7 +435,7 @@ void notification_handler(const uuid_t* uuid, const uint8_t* data, size_t data_l
 
         // Realtime measurement packet
 
-        display_reading((uint16_t*)data);
+        display_reading((uint16_t *)data);
 
     } else {
 
@@ -449,7 +448,6 @@ void notification_handler(const uuid_t* uuid, const uint8_t* data, size_t data_l
         fprintf(stderr, "\n");
 
     }
-
 
 }
 
@@ -497,19 +495,19 @@ static void usage(char *argv[]) {
 
 // Event handler for interactive controls
 static gboolean interactive_read(GIOChannel *chan, GIOCondition cond,
-							gpointer user_data) {
+                                 gpointer user_data) {
 
     gchar buffer;
     gsize chars_read;
 
     uint16_t control;
 
-	if (cond & (G_IO_HUP | G_IO_ERR | G_IO_NVAL)) {
-		g_io_channel_unref(chan);
-		return FALSE;
-	}
+    if (cond & (G_IO_HUP | G_IO_ERR | G_IO_NVAL)) {
+        g_io_channel_unref(chan);
+        return FALSE;
+    }
 
-	g_io_channel_read_chars(chan, &buffer, 1, &chars_read, NULL);
+    g_io_channel_read_chars(chan, &buffer, 1, &chars_read, NULL);
 
     switch (buffer) {
         case 's':
@@ -556,21 +554,19 @@ static gboolean interactive_read(GIOChannel *chan, GIOCondition cond,
             return TRUE;
     }
 
-
     if (gattlib_write_char_by_uuid(connection, &g_control_uuid, &control, sizeof(control))) {
         fprintf(stderr, "Failed to send control.\n");
     }
 
-
-	return TRUE;
+    return TRUE;
 }
 
 // Handler for new device discovery
-static void ble_discovered_device(gattlib_adapter_t* adapter, const char* addr, const char* name, void* user_data) {
+static void ble_discovered_device(gattlib_adapter_t *adapter, const char *addr, const char *name, void *user_data) {
 
     g_mutex_lock(&connection_mutex);
     if (address_discovered || (addr == NULL) ||
-            ((address == NULL) && ((name == NULL) || (strcmp(BDM, name) != 0)))) {
+        ((address == NULL) && ((name == NULL) || (strcmp(BDM, name) != 0)))) {
         g_mutex_unlock(&connection_mutex);
         return;
     }
@@ -590,11 +586,11 @@ static void ble_discovered_device(gattlib_adapter_t* adapter, const char* addr, 
     g_mutex_unlock(&connection_mutex);
 }
 
-static void* scan_task(void* user_data) {
+static void *scan_task(void *user_data) {
     int ret;
 
     if (adapter == NULL) {
-        ret = gattlib_adapter_open((const char*)user_data, &adapter);
+        ret = gattlib_adapter_open((const char *)user_data, &adapter);
         if (ret) {
             scan_error = ret;
             return NULL;
@@ -625,8 +621,9 @@ static void disconnect_device_from_bluez(void) {
 
     bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &error);
     if (bus == NULL) {
-        if (!quiet) fprintf(stderr, "Failed to access BlueZ to reset timed-out connection: %s\n",
-                (error != NULL) ? error->message : "unknown error");
+        if (!quiet)
+            fprintf(stderr, "Failed to access BlueZ to reset timed-out connection: %s\n",
+                    (error != NULL) ? error->message : "unknown error");
         g_clear_error(&error);
         return;
     }
@@ -642,8 +639,8 @@ static void disconnect_device_from_bluez(void) {
     g_free(device_id);
 
     reply = g_dbus_connection_call_sync(bus, "org.bluez", device_path,
-            "org.bluez.Device1", "Disconnect", NULL, G_VARIANT_TYPE("()"),
-            G_DBUS_CALL_FLAGS_NONE, 5000, NULL, &error);
+                                        "org.bluez.Device1", "Disconnect", NULL, G_VARIANT_TYPE("()"),
+                                        G_DBUS_CALL_FLAGS_NONE, 5000, NULL, &error);
     if (reply != NULL) {
         g_variant_unref(reply);
     } else if (!quiet) {
@@ -656,13 +653,15 @@ static void disconnect_device_from_bluez(void) {
     g_object_unref(bus);
 }
 
-static void connection_handler(gattlib_adapter_t* adapter, const char* dst, gattlib_connection_t* new_connection, int error, void* user_data) {
+static void connection_handler(gattlib_adapter_t *adapter, const char *dst, gattlib_connection_t *new_connection,
+                               int error, void *user_data) {
     gsize attempt_id = GPOINTER_TO_SIZE(user_data);
     gboolean discard_connection;
     gboolean disconnect_connection;
 
     g_mutex_lock(&connection_mutex);
-    discard_connection = (attempt_id != connection_attempt_id) || connection_attempt_retired || connection_completed;
+    discard_connection = (attempt_id != connection_attempt_id) || connection_attempt_retired ||
+                         connection_completed;
     disconnect_connection = discard_connection && (new_connection != NULL) && (new_connection != connection);
     if (!discard_connection) {
         connection = (error == GATTLIB_SUCCESS) ? new_connection : NULL;
@@ -701,9 +700,9 @@ static gpointer connection_timeout_task(gpointer user_data) {
     return NULL;
 }
 
-static void* connect_task(void* user_data) {
+static void *connect_task(void *user_data) {
     gsize attempt_id = GPOINTER_TO_SIZE(user_data);
-    GThread* timeout_thread;
+    GThread *timeout_thread;
     int ret;
 
     if (adapter == NULL) {
@@ -723,13 +722,13 @@ static void* connect_task(void* user_data) {
     timeout_thread = g_thread_new("connect-timeout", connection_timeout_task, GSIZE_TO_POINTER(attempt_id));
 
     ret = gattlib_connect(adapter, connection_address,
-            GATTLIB_CONNECTION_OPTIONS_LEGACY_BDADDR_LE_PUBLIC |
-            GATTLIB_CONNECTION_OPTIONS_LEGACY_BT_SEC_LOW,
-            connection_handler, GSIZE_TO_POINTER(attempt_id));
+                          GATTLIB_CONNECTION_OPTIONS_LEGACY_BDADDR_LE_PUBLIC |
+                          GATTLIB_CONNECTION_OPTIONS_LEGACY_BT_SEC_LOW,
+                          connection_handler, GSIZE_TO_POINTER(attempt_id));
 
     g_mutex_lock(&connection_mutex);
     if ((attempt_id == connection_attempt_id) && !connection_attempt_retired &&
-            (ret != GATTLIB_SUCCESS) && !connection_completed) {
+        (ret != GATTLIB_SUCCESS) && !connection_completed) {
         connection_error = ret;
         connection_completed = TRUE;
         g_cond_signal(&connection_cond);
@@ -829,7 +828,7 @@ gboolean watchdog_check(gpointer data) {
 }
 
 // SIGINT handler for clean shutdown
-void signal_handler(int signal){
+void signal_handler(int signal) {
 
     g_main_loop_quit(loop);
 }
@@ -838,13 +837,12 @@ int main(int argc, char *argv[]) {
     int ret;
     GIOChannel *pchan;
 
-    const char* adapter_name = NULL;
+    const char *adapter_name = NULL;
     char *address_ng = address;
     gboolean address_discovered_ng = address_discovered;
 
     g_mutex_init(&connection_mutex);
     g_cond_init(&connection_cond);
-
 
     if ((argc > 3) && (argv[1][0] == '-') && (argv[1][1] == 'R')) {
 
@@ -854,7 +852,6 @@ int main(int argc, char *argv[]) {
             fprintf(stderr, "Measurement interval must be 1 or more seconds.\n");
             return 1;
         }
-
 
         num_measurements = strtoul(argv[3], NULL, 0);
         if ((num_measurements < 1) || (num_measurements > MAX_MEASUREMENTS)) {
@@ -964,7 +961,7 @@ int main(int argc, char *argv[]) {
         if (!quiet) fprintf(stderr, "Scanning...\n");
 
         scan_error = GATTLIB_SUCCESS;
-        ret = gattlib_mainloop(scan_task, (void*)adapter_name);
+        ret = gattlib_mainloop(scan_task, (void *)adapter_name);
         if ((ret != GATTLIB_SUCCESS) || (scan_error != GATTLIB_SUCCESS)) {
             fprintf(stderr, "ERROR: Failed to scan.\n");
             return 1;
@@ -1012,15 +1009,15 @@ int main(int argc, char *argv[]) {
         now = time(NULL);
         date = localtime(&now);
 
-        index[0] = (uint8_t)(date->tm_year/100);
-        index[1] = (uint8_t)(date->tm_year - date->tm_year/100);
+        index[0] = (uint8_t)(date->tm_year / 100);
+        index[1] = (uint8_t)(date->tm_year - date->tm_year / 100);
         index[2] = (uint8_t)(date->tm_mon + 1);
         index[3] = (uint8_t)(date->tm_mday);
         index[4] = (uint8_t)(date->tm_hour);
         index[5] = (uint8_t)(date->tm_min);
         index[6] = (uint8_t)(date->tm_sec);
 
-		ret = gattlib_write_char_by_uuid(connection, &g_command_uuid, buffer, sizeof(buffer));
+        ret = gattlib_write_char_by_uuid(connection, &g_command_uuid, buffer, sizeof(buffer));
         if (ret) {
             fprintf(stderr, "Fail to write date.\n");
             return 1;
@@ -1033,7 +1030,7 @@ int main(int argc, char *argv[]) {
 
         ((uint32_t *)index)[0] = interval;
         ((uint32_t *)index)[1] = num_measurements;
-		ret = gattlib_write_char_by_uuid(connection, &g_command_uuid, buffer, sizeof(buffer));
+        ret = gattlib_write_char_by_uuid(connection, &g_command_uuid, buffer, sizeof(buffer));
         if (ret) {
             fprintf(stderr, "Failed to write record command.\n");
             return 1;
@@ -1061,9 +1058,8 @@ int main(int argc, char *argv[]) {
                 return 1;
             }
 
-
             uint8_t *read_buffer = NULL;
-            ret = gattlib_read_char_by_uuid(connection, &g_command_uuid, (void**)&read_buffer, &len);
+            ret = gattlib_read_char_by_uuid(connection, &g_command_uuid, (void **)&read_buffer, &len);
             if (ret) {
                 fprintf(stderr, "Failed to read length of offline recorded measurements.\n");
                 return 1;
@@ -1075,14 +1071,15 @@ int main(int argc, char *argv[]) {
                 return 1;
             }
 
-            uint32_t recorded_length = *((uint32_t*)read_buffer);
+            uint32_t recorded_length = *((uint32_t *)read_buffer);
             gattlib_characteristic_free_value(read_buffer);
 
             if (recorded_length == 0) {
                 fprintf(stderr, "No offline recorded measurements available.\n");
             } else {
-                if (!quiet) fprintf(stderr, "Downloading %u offline recorded measurements.\n",
-                    (recorded_length-2)/2);
+                if (!quiet)
+                    fprintf(stderr, "Downloading %u offline recorded measurements.\n",
+                            (recorded_length - 2) / 2);
             }
 
             // Request measurement data
@@ -1130,7 +1127,7 @@ int main(int argc, char *argv[]) {
     if (adapter != NULL) {
         gattlib_adapter_close(adapter);
     }
-    if (!quiet) fprintf(stderr,"Disconnected\n");
+    if (!quiet) fprintf(stderr, "Disconnected\n");
 
     if (interactive)
         tcsetattr(0, TCSANOW, &orig_termios);
