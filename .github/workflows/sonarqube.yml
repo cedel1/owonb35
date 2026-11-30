@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       BUILD_WRAPPER_OUT_DIR: build_wrapper_output_directory # Directory where build-wrapper output will be placed
+      PKG_CONFIG_PATH: /usr/local/lib/pkgconfig
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,10 +24,18 @@ jobs:
             cmake \
             pkg-config \
             libglib2.0-dev \
+            libdbus-1-dev \
             libbluetooth-dev \
             libreadline-dev \
-            python3-gattlib*
-          
+            libpcre2-dev
+
+          git clone https://github.com/labapart/gattlib.git /tmp/gattlib
+          cmake -B /tmp/gattlib/build -S /tmp/gattlib \
+            -DCMAKE_INSTALL_PREFIX=/usr/local \
+            -DCPACK_PACKAGE_INSTALL_DIRECTORY=/usr/local \
+            -DGATTLIB_BUILD_EXAMPLES=OFF
+          cmake --build /tmp/gattlib/build -j$(nproc)
+          sudo cmake --install /tmp/gattlib/build
           sudo ldconfig
       - name: Cache SonarQube packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
