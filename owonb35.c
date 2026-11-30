@@ -50,7 +50,13 @@ uuid_t g_command_uuid = CREATE_UUID16(0xfff1);
 uuid_t g_control_uuid = CREATE_UUID16(0xfff3);
 const uuid_t g_measurement_uuid = CREATE_UUID16(0xfff4);
 
-gatt_connection_t* connection;
+gattlib_connection_t* connection;
+gattlib_adapter_t* adapter = NULL;
+static GMutex connection_mutex;
+static GCond connection_cond;
+static gboolean connection_completed = FALSE;
+static int connection_error = 0;
+static int scan_error = 0;
 char *address = NULL;
 const char BDM[] = "BDM";
 
@@ -554,11 +560,11 @@ static gboolean interactive_read(GIOChannel *chan, GIOCondition cond,
 }
 
 // Handler for new device discovery
-static void ble_discovered_device(const char* addr, const char* name) {
+static void ble_discovered_device(gattlib_adapter_t* adapter, const char* addr, const char* name, void* user_data) {
 
     if ((name != NULL) && (strcmp(BDM, name) == 0) && (address == NULL)) {
 
-        if (!quiet) fprintf(stderr, "Found %s\n", addr);
+        if (!quiet) fprintf(stderr, "Found BDM device at %s\n", addr);
 
         address = malloc(18);
         strcpy(address,addr);
@@ -566,18 +572,98 @@ static void ble_discovered_device(const char* addr, const char* name) {
 
 }
 
+static void* scan_task(void* user_data) {
+    int ret;
+
+    ret = gattlib_adapter_open((const char*)user_data, &adapter);
+    if (ret) {
+        scan_error = ret;
+        return NULL;
+    }
+
+    ret = gattlib_adapter_scan_enable(adapter, ble_discovered_device, BLE_SCAN_TIMEOUT, NULL);
+    if (ret) {
+        scan_error = ret;
+    } else {
+        gattlib_adapter_scan_disable(adapter);
+    }
+
+    return NULL;
+}
+
+static void connection_handler(gattlib_adapter_t* adapter, const char* dst, gattlib_connection_t* new_connection, int error, void* user_data) {
+    g_mutex_lock(&connection_mutex);
+    connection = (error == GATTLIB_SUCCESS) ? new_connection : NULL;
+    connection_error = error;
+    connection_completed = TRUE;
+    g_cond_signal(&connection_cond);
+    g_mutex_unlock(&connection_mutex);
+}
+
+static void* connect_task(void* user_data) {
+    int ret;
+
+    if (adapter == NULL) {
+        ret = gattlib_adapter_open(NULL, &adapter);
+        if (ret) {
+            g_mutex_lock(&connection_mutex);
+            connection_error = ret;
+            connection_completed = TRUE;
+            g_cond_signal(&connection_cond);
+            g_mutex_unlock(&connection_mutex);
+            return NULL;
+        }
+    }
+
+    ret = gattlib_connect(adapter, address,
+            GATTLIB_CONNECTION_OPTIONS_LEGACY_BDADDR_LE_PUBLIC |
+            GATTLIB_CONNECTION_OPTIONS_LEGACY_BT_SEC_LOW,
+            connection_handler, NULL);
+
+    g_mutex_lock(&connection_mutex);
+    if ((ret != GATTLIB_SUCCESS) && !connection_completed) {
+        connection_error = ret;
+        connection_completed = TRUE;
+        g_cond_signal(&connection_cond);
+    }
+    while (!connection_completed) {
+        g_cond_wait(&connection_cond, &connection_mutex);
+    }
+    g_mutex_unlock(&connection_mutex);
+
+    return NULL;
+}
+
 
 // Connect to bluetooth multimeter
 void connect_device() {
+    int ret;
+    int error;
+    gboolean connected;
 
     do {
         if (!quiet) fprintf(stderr, "Connecting...\n");
-        connection = gattlib_connect(NULL, address, BDADDR_LE_PUBLIC, BT_SEC_LOW, 0, 0);
-        if (connection == NULL) {
-            if (!quiet) fprintf(stderr, "Fail to connect to the multimeter bluetooth device.\n");
+
+        g_mutex_lock(&connection_mutex);
+        connection = NULL;
+        connection_error = GATTLIB_SUCCESS;
+        connection_completed = FALSE;
+        g_mutex_unlock(&connection_mutex);
+
+        ret = gattlib_mainloop(connect_task, NULL);
+        g_mutex_lock(&connection_mutex);
+        error = connection_error;
+        connected = (connection != NULL);
+        g_mutex_unlock(&connection_mutex);
+
+        if ((ret != GATTLIB_SUCCESS) || !connected) {
+            if (!quiet) {
+                if (ret != GATTLIB_SUCCESS) error = ret;
+                fprintf(stderr, "Fail to connect to the multimeter bluetooth device (Gattlib error %d).\n", error);
+            }
             sleep(1);
         }
-    } while (connection == NULL);
+    } while (!connected);
 
 }
 
@@ -595,9 +681,10 @@ void start_listener() {
 // Attempt to reconnect to the bluetooth multimeter
 void reconnect_device() {
 
-    gattlib_disconnect(connection);
+    gattlib_disconnect(connection, FALSE);
+    connection = NULL;
     connect_device();
-    gattlib_register_notification(connection, notification_handler, NULL);
+    start_listener();
 
 }
 
@@ -631,7 +718,9 @@ int main(int argc, char *argv[]) {
     _Bool scan = TRUE;
 
     const char* adapter_name = NULL;
-    void* adapter = NULL;
+
+    g_mutex_init(&connection_mutex);
+    g_cond_init(&connection_cond);
 
 
     if ((argc > 3) && (argv[1][0] == '-') && (argv[1][1] == 'R')) {
@@ -755,20 +844,12 @@ int main(int argc, char *argv[]) {
         do {
             if (!quiet) fprintf(stderr, "Scanning...\n");
 
-            ret = gattlib_adapter_open(adapter_name, &adapter);
-            if (ret) {
-                fprintf(stderr, "ERROR: Failed to open adapter.\n");
-                return 1;
-            }
-
-            ret = gattlib_adapter_scan_enable(adapter, ble_discovered_device, BLE_SCAN_TIMEOUT);
-            if (ret) {
+            scan_error = GATTLIB_SUCCESS;
+            ret = gattlib_mainloop(scan_task, (void*)adapter_name);
+            if ((ret != GATTLIB_SUCCESS) || (scan_error != GATTLIB_SUCCESS)) {
                 fprintf(stderr, "ERROR: Failed to scan.\n");
                 return 1;
             }
-            gattlib_adapter_scan_disable(adapter);
-
-            gattlib_adapter_close(adapter);
 
             if (address == NULL) {
                 if (!quiet) fprintf(stderr, "Multimeter device not found.\n");
@@ -855,18 +936,27 @@ int main(int argc, char *argv[]) {
             }
 
 
-            len = sizeof(buffer);
-            ret = gattlib_read_char_by_uuid(connection, &g_command_uuid, buffer, &len);
+            uint8_t *read_buffer = NULL;
+            ret = gattlib_read_char_by_uuid(connection, &g_command_uuid, (void**)&read_buffer, &len);
             if (ret) {
                 fprintf(stderr, "Failed to read length of offline recorded measurements.\n");
                 return 1;
             }
 
-            if (*((uint32_t *)buffer) == 0) {
+            if (len < sizeof(uint32_t)) {
+                fprintf(stderr, "Invalid length response for offline recorded measurements.\n");
+                gattlib_characteristic_free_value(read_buffer);
+                return 1;
+            }
+
+            uint32_t recorded_length = *((uint32_t*)read_buffer);
+            gattlib_characteristic_free_value(read_buffer);
+
+            if (recorded_length == 0) {
                 fprintf(stderr, "No offline recorded measurements available.\n");
             } else {
                 if (!quiet) fprintf(stderr, "Downloading %u offline recorded measurements.\n",
-                    (*((uint32_t *)buffer)-2)/2);
+                    (recorded_length-2)/2);
             }
 
             // Request measurement data
@@ -910,7 +1000,10 @@ int main(int argc, char *argv[]) {
         g_main_loop_unref(loop);
     }
 
-    gattlib_disconnect(connection);
+    gattlib_disconnect(connection, FALSE);
+    if (adapter != NULL) {
+        gattlib_adapter_close(adapter);
+    }
     if (!quiet) fprintf(stderr,"Disconnected\n");
 
     if (interactive)
