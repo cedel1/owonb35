@@ -25,6 +25,7 @@
 
 #include <assert.h>
 #include <glib.h>
+#include <gio/gio.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -42,6 +43,7 @@
 _Bool quiet = FALSE;
 
 #define BLE_SCAN_TIMEOUT   3
+#define CONNECTION_WAIT_TIMEOUT_SEC 15
 
 GMainLoop *loop;
 
@@ -55,9 +57,13 @@ gattlib_adapter_t* adapter = NULL;
 static GMutex connection_mutex;
 static GCond connection_cond;
 static gboolean connection_completed = FALSE;
+static gboolean connection_attempt_retired = TRUE;
+static gsize connection_attempt_id = 0;
 static int connection_error = 0;
 static int scan_error = 0;
 char *address = NULL;
+static char *connection_address = NULL;
+static gboolean address_discovered = FALSE;
 const char BDM[] = "BDM";
 
 // Offline recording
@@ -562,23 +568,37 @@ static gboolean interactive_read(GIOChannel *chan, GIOCondition cond,
 // Handler for new device discovery
 static void ble_discovered_device(gattlib_adapter_t* adapter, const char* addr, const char* name, void* user_data) {
 
-    if ((name != NULL) && (strcmp(BDM, name) == 0) && (address == NULL)) {
+    g_mutex_lock(&connection_mutex);
+    if (address_discovered || (addr == NULL) ||
+            ((address == NULL) && ((name == NULL) || (strcmp(BDM, name) != 0)))) {
+        g_mutex_unlock(&connection_mutex);
+        return;
+    }
 
-        if (!quiet) fprintf(stderr, "Found BDM device at %s\n", addr);
+    if ((address != NULL) && (g_ascii_strcasecmp(address, addr) != 0)) {
+        g_mutex_unlock(&connection_mutex);
+        return;
+    }
 
-        address = malloc(18);
-        strcpy(address,addr);
-   }
+    if (!quiet) fprintf(stderr, "Found BDM device at %s\n", addr);
 
+    connection_address = g_strdup(addr);
+    if (address == NULL) {
+        address = connection_address;
+    }
+    address_discovered = TRUE;
+    g_mutex_unlock(&connection_mutex);
 }
 
 static void* scan_task(void* user_data) {
     int ret;
 
-    ret = gattlib_adapter_open((const char*)user_data, &adapter);
-    if (ret) {
-        scan_error = ret;
-        return NULL;
+    if (adapter == NULL) {
+        ret = gattlib_adapter_open((const char*)user_data, &adapter);
+        if (ret) {
+            scan_error = ret;
+            return NULL;
+        }
     }
 
     ret = gattlib_adapter_scan_enable(adapter, ble_discovered_device, BLE_SCAN_TIMEOUT, NULL);
@@ -591,45 +611,119 @@ static void* scan_task(void* user_data) {
     return NULL;
 }
 
+static void disconnect_device_from_bluez(void) {
+    GDBusConnection *bus;
+    GVariant *reply;
+    GError *error = NULL;
+    const char *adapter_name;
+    char *device_id;
+    char *device_path;
+
+    if ((adapter == NULL) || (connection_address == NULL)) {
+        return;
+    }
+
+    bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &error);
+    if (bus == NULL) {
+        if (!quiet) fprintf(stderr, "Failed to access BlueZ to reset timed-out connection: %s\n",
+                (error != NULL) ? error->message : "unknown error");
+        g_clear_error(&error);
+        return;
+    }
+
+    adapter_name = gattlib_adapter_get_name(adapter);
+    device_id = g_strdup(connection_address);
+    for (char *character = device_id; *character != '\0'; character++) {
+        if (*character == ':') {
+            *character = '_';
+        }
+    }
+    device_path = g_strdup_printf("/org/bluez/%s/dev_%s", adapter_name, device_id);
+    g_free(device_id);
+
+    reply = g_dbus_connection_call_sync(bus, "org.bluez", device_path,
+            "org.bluez.Device1", "Disconnect", NULL, G_VARIANT_TYPE("()"),
+            G_DBUS_CALL_FLAGS_NONE, 5000, NULL, &error);
+    if (reply != NULL) {
+        g_variant_unref(reply);
+    } else if (!quiet) {
+        fprintf(stderr, "Failed to reset timed-out Bluetooth connection: %s\n",
+                (error != NULL) ? error->message : "unknown error");
+    }
+
+    g_clear_error(&error);
+    g_free(device_path);
+    g_object_unref(bus);
+}
+
 static void connection_handler(gattlib_adapter_t* adapter, const char* dst, gattlib_connection_t* new_connection, int error, void* user_data) {
+    gsize attempt_id = GPOINTER_TO_SIZE(user_data);
+    gboolean discard_connection;
+    gboolean disconnect_connection;
+
     g_mutex_lock(&connection_mutex);
-    connection = (error == GATTLIB_SUCCESS) ? new_connection : NULL;
-    connection_error = error;
-    connection_completed = TRUE;
-    g_cond_signal(&connection_cond);
+    discard_connection = (attempt_id != connection_attempt_id) || connection_attempt_retired || connection_completed;
+    disconnect_connection = discard_connection && (new_connection != NULL) && (new_connection != connection);
+    if (!discard_connection) {
+        connection = (error == GATTLIB_SUCCESS) ? new_connection : NULL;
+        connection_error = error;
+        connection_completed = TRUE;
+        g_cond_signal(&connection_cond);
+    }
     g_mutex_unlock(&connection_mutex);
+
+    if (disconnect_connection) {
+        gattlib_disconnect(new_connection, FALSE);
+    }
 }
 
 static void* connect_task(void* user_data) {
+    gsize attempt_id = GPOINTER_TO_SIZE(user_data);
+    gint64 deadline;
+    gboolean timed_out = FALSE;
     int ret;
 
     if (adapter == NULL) {
         ret = gattlib_adapter_open(NULL, &adapter);
         if (ret) {
             g_mutex_lock(&connection_mutex);
-            connection_error = ret;
-            connection_completed = TRUE;
-            g_cond_signal(&connection_cond);
+            if ((attempt_id == connection_attempt_id) && !connection_attempt_retired) {
+                connection_error = ret;
+                connection_completed = TRUE;
+                g_cond_signal(&connection_cond);
+            }
             g_mutex_unlock(&connection_mutex);
             return NULL;
         }
     }
 
-    ret = gattlib_connect(adapter, address,
+    ret = gattlib_connect(adapter, connection_address,
             GATTLIB_CONNECTION_OPTIONS_LEGACY_BDADDR_LE_PUBLIC |
             GATTLIB_CONNECTION_OPTIONS_LEGACY_BT_SEC_LOW,
-            connection_handler, NULL);
+            connection_handler, GSIZE_TO_POINTER(attempt_id));
 
     g_mutex_lock(&connection_mutex);
-    if ((ret != GATTLIB_SUCCESS) && !connection_completed) {
+    if ((attempt_id == connection_attempt_id) && !connection_attempt_retired &&
+            (ret != GATTLIB_SUCCESS) && !connection_completed) {
         connection_error = ret;
         connection_completed = TRUE;
         g_cond_signal(&connection_cond);
     }
-    while (!connection_completed) {
-        g_cond_wait(&connection_cond, &connection_mutex);
+    deadline = g_get_monotonic_time() + CONNECTION_WAIT_TIMEOUT_SEC * G_TIME_SPAN_SECOND;
+    while ((attempt_id == connection_attempt_id) && !connection_attempt_retired && !connection_completed) {
+        if (!g_cond_wait_until(&connection_cond, &connection_mutex, deadline) && !connection_completed) {
+            connection_attempt_retired = TRUE;
+            connection_error = GATTLIB_TIMEOUT;
+            connection_completed = TRUE;
+            timed_out = TRUE;
+            g_cond_signal(&connection_cond);
+        }
     }
     g_mutex_unlock(&connection_mutex);
+
+    if (timed_out) {
+        disconnect_device_from_bluez();
+    }
 
     return NULL;
 }
@@ -640,20 +734,35 @@ void connect_device() {
     int ret;
     int error;
     gboolean connected;
+    gsize attempt_id;
 
     do {
         if (!quiet) fprintf(stderr, "Connecting...\n");
 
         g_mutex_lock(&connection_mutex);
+        connection_attempt_id++;
+        if (connection_attempt_id == 0) {
+            connection_attempt_id++;
+        }
+        attempt_id = connection_attempt_id;
+        connection_attempt_retired = FALSE;
         connection = NULL;
         connection_error = GATTLIB_SUCCESS;
         connection_completed = FALSE;
         g_mutex_unlock(&connection_mutex);
 
-        ret = gattlib_mainloop(connect_task, NULL);
+        ret = gattlib_mainloop(connect_task, GSIZE_TO_POINTER(attempt_id));
         g_mutex_lock(&connection_mutex);
+        if (!connection_completed) {
+            connection_attempt_retired = TRUE;
+            connection_error = (ret == GATTLIB_SUCCESS) ? GATTLIB_TIMEOUT : ret;
+            connection_completed = TRUE;
+        }
         error = connection_error;
         connected = (connection != NULL);
+        if (!connected) {
+            connection_attempt_retired = TRUE;
+        }
         g_mutex_unlock(&connection_mutex);
 
         if ((ret != GATTLIB_SUCCESS) || !connected) {
@@ -715,9 +824,9 @@ int main(int argc, char *argv[]) {
     int ret;
     GIOChannel *pchan;
 
-    _Bool scan = TRUE;
-
     const char* adapter_name = NULL;
+    char *address_ng = address;
+    gboolean address_discovered_ng = address_discovered;
 
     g_mutex_init(&connection_mutex);
     g_cond_init(&connection_cond);
@@ -741,7 +850,6 @@ int main(int argc, char *argv[]) {
 
         if (argc == 5) {
             address = argv[4];
-            scan = FALSE;
         }
     } else {
 
@@ -834,33 +942,37 @@ int main(int argc, char *argv[]) {
                 }
             } else {
                 address = argv[argi];
-                scan = FALSE;
             }
         }
     }
 
-    if (scan) {
+    do {
+        if (!quiet) fprintf(stderr, "Scanning...\n");
 
-        do {
-            if (!quiet) fprintf(stderr, "Scanning...\n");
+        scan_error = GATTLIB_SUCCESS;
+        ret = gattlib_mainloop(scan_task, (void*)adapter_name);
+        if ((ret != GATTLIB_SUCCESS) || (scan_error != GATTLIB_SUCCESS)) {
+            fprintf(stderr, "ERROR: Failed to scan.\n");
+            return 1;
+        }
 
-            scan_error = GATTLIB_SUCCESS;
-            ret = gattlib_mainloop(scan_task, (void*)adapter_name);
-            if ((ret != GATTLIB_SUCCESS) || (scan_error != GATTLIB_SUCCESS)) {
-                fprintf(stderr, "ERROR: Failed to scan.\n");
-                return 1;
+        g_mutex_lock(&connection_mutex);
+        address_discovered_ng = address_discovered;
+        address_ng = address;
+        g_mutex_unlock(&connection_mutex);
+
+        if (!address_discovered_ng) {
+            if (address_ng == NULL && !quiet) {
+                fprintf(stderr, "Multimeter device not found.\n");
+            } else if (!quiet) {
+                fprintf(stderr, "Requested multimeter device %s not found.\n", address_ng);
             }
+            sleep(2);
+        }
 
-            if (address == NULL) {
-                if (!quiet) fprintf(stderr, "Multimeter device not found.\n");
-                sleep(2);
-            }
+    } while (!address_discovered_ng);
 
-        } while (address == NULL);
-
-    }
-
-    if (address == NULL) {
+    if (address_ng == NULL) {
         usage(argv);
         return 1;
     }
