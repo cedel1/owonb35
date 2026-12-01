@@ -677,10 +677,33 @@ static void connection_handler(gattlib_adapter_t* adapter, const char* dst, gatt
     }
 }
 
+static gpointer connection_timeout_task(gpointer user_data) {
+    gsize attempt_id = GPOINTER_TO_SIZE(user_data);
+    gint64 deadline = g_get_monotonic_time() + CONNECTION_WAIT_TIMEOUT_SEC * G_TIME_SPAN_SECOND;
+    gboolean timed_out = FALSE;
+
+    g_mutex_lock(&connection_mutex);
+    while ((attempt_id == connection_attempt_id) && !connection_attempt_retired && !connection_completed) {
+        if (!g_cond_wait_until(&connection_cond, &connection_mutex, deadline) && !connection_completed) {
+            connection_attempt_retired = TRUE;
+            connection_error = GATTLIB_TIMEOUT;
+            connection_completed = TRUE;
+            timed_out = TRUE;
+            g_cond_signal(&connection_cond);
+        }
+    }
+    g_mutex_unlock(&connection_mutex);
+
+    if (timed_out) {
+        disconnect_device_from_bluez();
+    }
+
+    return NULL;
+}
+
 static void* connect_task(void* user_data) {
     gsize attempt_id = GPOINTER_TO_SIZE(user_data);
-    gint64 deadline;
-    gboolean timed_out = FALSE;
+    GThread* timeout_thread;
     int ret;
 
     if (adapter == NULL) {
@@ -697,6 +720,8 @@ static void* connect_task(void* user_data) {
         }
     }
 
+    timeout_thread = g_thread_new("connect-timeout", connection_timeout_task, GSIZE_TO_POINTER(attempt_id));
+
     ret = gattlib_connect(adapter, connection_address,
             GATTLIB_CONNECTION_OPTIONS_LEGACY_BDADDR_LE_PUBLIC |
             GATTLIB_CONNECTION_OPTIONS_LEGACY_BT_SEC_LOW,
@@ -709,21 +734,10 @@ static void* connect_task(void* user_data) {
         connection_completed = TRUE;
         g_cond_signal(&connection_cond);
     }
-    deadline = g_get_monotonic_time() + CONNECTION_WAIT_TIMEOUT_SEC * G_TIME_SPAN_SECOND;
-    while ((attempt_id == connection_attempt_id) && !connection_attempt_retired && !connection_completed) {
-        if (!g_cond_wait_until(&connection_cond, &connection_mutex, deadline) && !connection_completed) {
-            connection_attempt_retired = TRUE;
-            connection_error = GATTLIB_TIMEOUT;
-            connection_completed = TRUE;
-            timed_out = TRUE;
-            g_cond_signal(&connection_cond);
-        }
-    }
+    g_cond_signal(&connection_cond);
     g_mutex_unlock(&connection_mutex);
 
-    if (timed_out) {
-        disconnect_device_from_bluez();
-    }
+    g_thread_join(timeout_thread);
 
     return NULL;
 }
