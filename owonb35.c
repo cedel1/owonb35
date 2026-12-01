@@ -119,6 +119,7 @@ _Bool active = FALSE;
 void print_timestamp() {
 
     struct timeval now;
+    struct tm local_time;
     char date_now[30];
 
     if (timestamp == none) return;
@@ -161,17 +162,17 @@ void print_timestamp() {
             break;
 
         case date:
-            strftime(date_now, 30, "%F %H:%M:%S", localtime(&now.tv_sec));
+            localtime_r(&now.tv_sec, &local_time);
+            strftime(date_now, 30, "%F %H:%M:%S", &local_time);
             printf("%s.%ld", date_now, now.tv_usec / 100000);
             break;
-
     }
 
 }
 
 
 // Outputs the measurement value
-void print_measurement(float measurement, int decimal, int scale) {
+void print_measurement_value(float measurement, int decimal, int scale) {
 
     if (decimal > 3) {
         printf("Overload");
@@ -179,7 +180,7 @@ void print_measurement(float measurement, int decimal, int scale) {
 
         if (units && (units != scale)) {
 
-            measurement = measurement * pow(10.0, (scale - units) * 3);
+            measurement = measurement * (float)(pow(10.0, (scale - units) * 3));
 
             decimal = decimal - (scale - units) * 3;
 
@@ -215,6 +216,8 @@ void print_units(int scale, int function) {
 
         case 6:
             printf("M");
+            break;
+        default:
             break;
     }
 
@@ -271,6 +274,8 @@ void print_units(int scale, int function) {
         case 12:
             printf("hFE");
             break;
+        default:
+            break;
 
     }
 
@@ -286,33 +291,78 @@ void print_type(uint16_t type) {
 
 }
 
-// Outputs the measurement
-void display_reading(uint16_t *reading) {
-
-    int function, scale, decimal;
+static float get_measurement(const uint16_t *reading, const int decimal) {
 
     float measurement;
 
-    // Extract data items from first number
-    function = (reading[0] >> 6) & 0x0f;
-    scale = (reading[0] >> 3) & 0x07;
-    decimal = reading[0] & 0x07;
-
-    // Extract and convert measurement value
     if (reading[2] < 0x7fff) {
-        measurement = (float)reading[2] / pow(10.0, decimal);
+        measurement = (float)(reading[2] / pow(10.0, decimal));
     } else {
-        measurement = -1 * (float)(reading[2] & 0x7fff) / pow(10.0, decimal);
+        measurement = -1 * (float)((reading[2] & 0x7fff) / pow(10.0, decimal));
     }
+
+    return measurement;
+
+}
+
+// print csv or space values
+static void display_csv_or_space_measurement(int format, const uint16_t *reading, const float measurement,
+                                             const int function, const int scale, const int decimal) {
+    if (timestamp) {
+        print_timestamp();
+        printf("%c", (format ? ',' : ' '));
+    }
+    print_measurement_value(measurement, decimal, scale);
+    if (show_units) {
+        printf("%c", (format ? ',' : ' '));
+        print_units(scale, function);
+        printf("%c", (format ? ',' : ' '));
+        print_type(reading[1]);
+    }
+    printf("\n");
+}
+
+// print json measurement
+static void display_json_measurement(const uint16_t *reading, const float measurement, const int function,
+                                     const int scale, const int decimal) {
+    printf("{");
+    if (timestamp) {
+        printf("\"timestamp\":");
+        if (timestamp == date) {
+            printf("\"");
+            print_timestamp();
+            printf("\"");
+        } else {
+            print_timestamp();
+        }
+        printf(", ");
+    }
+    printf("\"measurement\":");
+    print_measurement_value(measurement, decimal, scale);
+    if (show_units) {
+        printf(", \"units\":\"");
+        print_units(scale, function);
+        printf("\", \"type\":\"");
+        print_type(reading[1]);
+        printf("\"");
+    }
+    printf(" }\n");
+}
+
+// Outputs the measurement
+void display_reading(uint16_t *reading) {
+
+    // Extract data items from first number
+    const int function = (reading[0] >> 6) & 0x0f;
+    const int scale = (reading[0] >> 3) & 0x07;
+    const int decimal = reading[0] & 0x07;
+    // Extract and convert measuerment value
+    const float measurement = get_measurement(reading, decimal);
 
     // Check for low battery condition
     if (reading[1] & 0x08) {
-        if (!low_battery) {
-            fprintf(stderr, "LOW BATTERY\n");
-        }
-
+        if (!low_battery) fprintf(stderr, "LOW BATTERY\n");
         if (low_battery++ > 17) low_battery = 0;
-
     } else {
         low_battery = FALSE;
     }
@@ -320,52 +370,12 @@ void display_reading(uint16_t *reading) {
     switch (format) {
         case space:
         case csv:
-
-            if (timestamp) {
-                print_timestamp();
-                printf("%c", (format ? ',' : ' '));
-            }
-
-            print_measurement(measurement, decimal, scale);
-
-            if (show_units) {
-                printf("%c", (format ? ',' : ' '));
-                print_units(scale, function);
-                printf("%c", (format ? ',' : ' '));
-                print_type(reading[1]);
-            }
-            printf("\n");
-
+            display_csv_or_space_measurement(format, reading, measurement, function, scale, decimal);
             break;
-
         case json:
-
-            printf("{");
-
-            if (timestamp) {
-                printf("\"timestamp\":");
-                if (timestamp == date) printf("\"");
-                print_timestamp();
-                if (timestamp == date) printf("\"");
-                printf(", ");
-            }
-
-            printf("\"measurement\":");
-            print_measurement(measurement, decimal, scale);
-
-            if (show_units) {
-                printf(", \"units\":\"");
-                print_units(scale, function);
-                printf("\", \"type\":\"");
-                print_type(reading[1]);
-                printf("\"");
-            }
-            printf(" }\n");
-
+            display_json_measurement(reading, measurement, function, scale, decimal);
             break;
-
     }
-
     // Flush output for realtime displays
     fflush(stdout);
 }
@@ -375,7 +385,7 @@ void display_reading(uint16_t *reading) {
 void notification_handler(const uuid_t *uuid, const uint8_t *data, size_t data_length, void *user_data) {
 
     uint16_t reading[3];
-    int index;
+    int index = 0;
 
     // Reset watchdog flag
     active = TRUE;
@@ -386,8 +396,6 @@ void notification_handler(const uuid_t *uuid, const uint8_t *data, size_t data_l
         if (!offline_function && (data_length < 20)) return;
 
         if (!offline_function && (data[0] == 0xff)) return; // skip lead-in
-
-        index = 0;
 
         if (!offline_function) {
             // Read header
@@ -779,8 +787,8 @@ void connect_device() {
         g_mutex_unlock(&connection_mutex);
 
         if ((ret != GATTLIB_SUCCESS) || !connected) {
+            if (!quiet && ret != GATTLIB_SUCCESS) error = ret;
             if (!quiet) {
-                if (ret != GATTLIB_SUCCESS) error = ret;
                 fprintf(stderr, "Fail to connect to the multimeter bluetooth device (Gattlib error %d).\n", error);
             }
             sleep(1);
@@ -833,11 +841,11 @@ void signal_handler(int signal) {
     g_main_loop_quit(loop);
 }
 
-int main(int argc, char *argv[]) {
+int main(const int argc, char *argv[]) {
     int ret;
     GIOChannel *pchan;
 
-    const char *adapter_name = NULL;
+    char *adapter_name = nullptr;
     char *address_ng = address;
     gboolean address_discovered_ng = address_discovered;
 
@@ -847,13 +855,13 @@ int main(int argc, char *argv[]) {
     if ((argc > 3) && (argv[1][0] == '-') && (argv[1][1] == 'R')) {
 
         // Offline recording
-        interval = strtoul(argv[2], NULL, 0);
+        interval = (uint32_t)(strtoul(argv[2], nullptr, 0));
         if (interval < 1) {
             fprintf(stderr, "Measurement interval must be 1 or more seconds.\n");
             return 1;
         }
 
-        num_measurements = strtoul(argv[3], NULL, 0);
+        num_measurements = (uint32_t)(strtoul(argv[3], nullptr, 0));
         if ((num_measurements < 1) || (num_measurements > MAX_MEASUREMENTS)) {
             fprintf(stderr, "Number of measurements must be between 0 and %d.\n", MAX_MEASUREMENTS);
             return 1;
@@ -993,12 +1001,9 @@ int main(int argc, char *argv[]) {
     if (interval) {
 
         // Start offline recording
-
         char *index;
-
         uint8_t buffer[16];
-
-        struct tm *date;
+        struct tm current_date;
         time_t now;
 
         memset(buffer, 0, sizeof(buffer));
@@ -1007,15 +1012,15 @@ int main(int argc, char *argv[]) {
         index = stpcpy((char *)buffer, DATE_CMD);
 
         now = time(NULL);
-        date = localtime(&now);
+        localtime_r(&now, &current_date);
 
-        index[0] = (uint8_t)(date->tm_year / 100);
-        index[1] = (uint8_t)(date->tm_year - date->tm_year / 100);
-        index[2] = (uint8_t)(date->tm_mon + 1);
-        index[3] = (uint8_t)(date->tm_mday);
-        index[4] = (uint8_t)(date->tm_hour);
-        index[5] = (uint8_t)(date->tm_min);
-        index[6] = (uint8_t)(date->tm_sec);
+        index[0] = (uint8_t)(current_date.tm_year / 100);
+        index[1] = (uint8_t)(current_date.tm_year - current_date.tm_year / 100);
+        index[2] = (uint8_t)(current_date.tm_mon + 1);
+        index[3] = (uint8_t)(current_date.tm_mday);
+        index[4] = (uint8_t)(current_date.tm_hour);
+        index[5] = (uint8_t)(current_date.tm_min);
+        index[6] = (uint8_t)(current_date.tm_sec);
 
         ret = gattlib_write_char_by_uuid(connection, &g_command_uuid, buffer, sizeof(buffer));
         if (ret) {
