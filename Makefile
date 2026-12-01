@@ -1,6 +1,6 @@
 LOCATION=/usr/local
-CFLAGS=-Wall -O2 `pkg-config --libs --cflags glib-2.0` `pkg-config --libs gattlib`
-LIBS=-lgattlib -lglib-2.0 -lm
+CFLAGS=-Wall -O2 `pkg-config --libs --cflags glib-2.0 gio-2.0` `pkg-config --libs gattlib`
+LIBS=-lgattlib `pkg-config --libs gio-2.0` -lglib-2.0 -lm
 
 OBJ=owonb35
 OFILES=
