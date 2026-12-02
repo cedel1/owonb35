@@ -356,7 +356,7 @@ void display_reading(uint16_t *reading) {
     const int function = (reading[0] >> 6) & 0x0f;
     const int scale = (reading[0] >> 3) & 0x07;
     const int decimal = reading[0] & 0x07;
-    // Extract and convert measuerment value
+    // Extract and convert measurement value
     const float measurement = get_measurement(reading, decimal);
 
     // Check for low battery condition
