@@ -180,7 +180,7 @@ void print_measurement_value(float measurement, int decimal, int scale) {
 
         if (units && (units != scale)) {
 
-            measurement = measurement * (float)(pow(10.0, (scale - units) * 3));
+            measurement = (float)(measurement * pow(10.0, (scale - units) * 3));
 
             decimal = decimal - (scale - units) * 3;
 
@@ -845,7 +845,7 @@ int main(const int argc, char *argv[]) {
     int ret;
     GIOChannel *pchan;
 
-    char *adapter_name = nullptr;
+    char *adapter_name = NULL;
     char *address_ng = address;
     gboolean address_discovered_ng = address_discovered;
 
@@ -855,13 +855,13 @@ int main(const int argc, char *argv[]) {
     if ((argc > 3) && (argv[1][0] == '-') && (argv[1][1] == 'R')) {
 
         // Offline recording
-        interval = (uint32_t)(strtoul(argv[2], nullptr, 0));
+        interval = (uint32_t)(strtoul(argv[2], NULL, 0));
         if (interval < 1) {
             fprintf(stderr, "Measurement interval must be 1 or more seconds.\n");
             return 1;
         }
 
-        num_measurements = (uint32_t)(strtoul(argv[3], nullptr, 0));
+        num_measurements = (uint32_t)(strtoul(argv[3], NULL, 0));
         if ((num_measurements < 1) || (num_measurements > MAX_MEASUREMENTS)) {
             fprintf(stderr, "Number of measurements must be between 0 and %d.\n", MAX_MEASUREMENTS);
             return 1;
