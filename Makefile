@@ -1,4 +1,5 @@
 LOCATION=/usr/local
+HEADS=$(shell find /usr/include -type f -name *.h)
 CFLAGS=-Wall -O2 `pkg-config --libs --cflags glib-2.0 gio-2.0` `pkg-config --libs gattlib`
 LIBS=-lgattlib `pkg-config --libs gio-2.0` -lglib-2.0 -lm
 
@@ -14,6 +15,9 @@ all: ${OBJ}
 owonb35: ${OFILES} owonb35.c
 	${CC} ${CFLAGS} $(COMPONENTS) owonb35.c ${OFILES} -o owonb35 ${LIBS}
 
+owonb35-coverage: ${OFILES} owonb35.c
+	${CC} ${CFLAGS} --coverage $(COMPONENTS) owonb35.c ${OFILES} -o owonb35 ${LIBS}
+
 install: ${OBJ}
 	cp owonb35 ${LOCATION}/bin/
 
@@ -22,7 +26,7 @@ clean:
 	rm -f test/test_measurements
 
 .PHONY: test
-test: owonb35 test/test_measurements
+test: owonb35-coverage test/test_measurements
 	./test/test_measurements
 	sh test/test_cli.sh ./owonb35
 
